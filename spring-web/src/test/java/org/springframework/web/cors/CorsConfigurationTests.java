@@ -19,8 +19,10 @@ package org.springframework.web.cors;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import org.springframework.http.HttpMethod;
 
@@ -389,6 +391,53 @@ class CorsConfigurationTests {
 
 		config.setAllowedOriginPatterns(Collections.singletonList("https://*.specific.port.com:[8080,8081]"));
 		assertThat(config.checkOrigin("https://example.specific.port.com:1234")).isNull();
+	}
+
+	@Test
+	void checkOriginPatternWithMultipleWildcards() {
+		CorsConfiguration config = new CorsConfiguration();
+		config.addAllowedOriginPattern("https://*a*b*.domain.com");
+		assertThat(config.checkOrigin("https://xaybz.domain.com")).isEqualTo("https://xaybz.domain.com");
+		assertThat(config.checkOrigin("https://ab.domain.com")).isEqualTo("https://ab.domain.com");
+		assertThat(config.checkOrigin("https://xbyaz.domain.com")).isNull();
+		assertThat(config.checkOrigin("https://xaybz.domain.org")).isNull();
+
+		config.setAllowedOriginPatterns(List.of("https://*a*b*.port.com:[*]"));
+		assertThat(config.checkOrigin("https://xaybz.port.com")).isEqualTo("https://xaybz.port.com");
+		assertThat(config.checkOrigin("https://xaybz.port.com:1234")).isEqualTo("https://xaybz.port.com:1234");
+		assertThat(config.checkOrigin("https://xaybz.port.com:")).isNull();
+		assertThat(config.checkOrigin("https://xaybz.port.com:12a")).isNull();
+		assertThat(config.checkOrigin("https://xbyaz.port.com:1234")).isNull();
+
+		config.setAllowedOriginPatterns(List.of("https://*a*b*.specific.port.com:[8080,8081]"));
+		assertThat(config.checkOrigin("https://xaybz.specific.port.com:8081")).isEqualTo("https://xaybz.specific.port.com:8081");
+		assertThat(config.checkOrigin("https://xaybz.specific.port.com:8082")).isNull();
+		assertThat(config.checkOrigin("https://xaybz.specific.port.com")).isNull();
+	}
+
+	@Test
+	@Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+	void checkOriginPatternWithMultipleWildcardsAndLongOrigin() {
+		CorsConfiguration config = new CorsConfiguration();
+		config.setAllowedOriginPatterns(List.of(
+				"https://*a*a*a*a*a*a*a*a*a*a*.com",
+				"https://*b*b*b*b*b*b*b*b*b*b*.com:[*]",
+				"https://*c*c*c*c*c*c*c*c*c*c*.com:[8080,8081]"));
+
+		String a = "https://" + "a".repeat(10_000);
+		assertThat(config.checkOrigin(a + ".org")).isNull();
+		assertThat(config.checkOrigin(a + ".com")).isEqualTo(a + ".com");
+
+		String b = "https://" + "b".repeat(10_000);
+		assertThat(config.checkOrigin(b + ".org")).isNull();
+		assertThat(config.checkOrigin(b + ".org:8080")).isNull();
+		assertThat(config.checkOrigin(b + ".com")).isEqualTo(b + ".com");
+		assertThat(config.checkOrigin(b + ".com:8080")).isEqualTo(b + ".com:8080");
+
+		String c = "https://" + "c".repeat(10_000);
+		assertThat(config.checkOrigin(c + ".org:8080")).isNull();
+		assertThat(config.checkOrigin(c + ".com:8082")).isNull();
+		assertThat(config.checkOrigin(c + ".com:8081")).isEqualTo(c + ".com:8081");
 	}
 
 	@Test

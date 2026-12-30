@@ -18,6 +18,7 @@ package org.springframework.web.cors;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -710,7 +711,7 @@ public class CorsConfiguration {
 		}
 		if (!ObjectUtils.isEmpty(this.allowedOriginPatterns)) {
 			for (OriginPattern p : this.allowedOriginPatterns) {
-				if (p.getDeclaredPattern().equals(ALL) || p.getPattern().matcher(originToCheck).matches()) {
+				if (p.getDeclaredPattern().equals(ALL) || p.matches(originToCheck)) {
 					return origin;
 				}
 			}
@@ -782,46 +783,108 @@ public class CorsConfiguration {
 
 
 	/**
-	 * Contains both the user-declared pattern (e.g. "https://*.domain.com") and
-	 * the regex {@link Pattern} derived from it.
+	 * Contains both the user-declared pattern (e.g. "https://*.domain.com")
+	 * and the simple patterns derived from it.
 	 */
 	private static class OriginPattern {
 
 		private static final Pattern PORTS_PATTERN = Pattern.compile("(.*):\\[(\\*|\\d+(,\\d+)*)]");
 
+		/**
+		 * The original pattern as declared in the configuration.
+		 */
 		private final String declaredPattern;
 
-		private final Pattern pattern;
+		/**
+		 * The declared pattern without its port list, or one pattern for each declared
+		 * port in case of a {@code :[8080,8081]} port list.
+		 */
+		private final String[] patterns;
+
+		/**
+		 * Whether the declared pattern ends with {@code :[*]}, allowing any port or no port.
+		 */
+		private final boolean anyPort;
 
 		OriginPattern(String declaredPattern) {
 			this.declaredPattern = declaredPattern;
-			this.pattern = initPattern(declaredPattern);
-		}
-
-		private static Pattern initPattern(String patternValue) {
-			String portList = null;
-			Matcher matcher = PORTS_PATTERN.matcher(patternValue);
-			if (matcher.matches()) {
-				patternValue = matcher.group(1);
-				portList = matcher.group(2);
+			Matcher matcher = PORTS_PATTERN.matcher(declaredPattern);
+			if (!matcher.matches()) {
+				this.patterns = new String[] {declaredPattern};
+				this.anyPort = false;
+				return;
 			}
-
-			patternValue = "\\Q" + patternValue + "\\E";
-			patternValue = patternValue.replace("*", "\\E.*\\Q");
-
-			if (portList != null) {
-				patternValue += (portList.equals(ALL) ? "(:\\d+)?" : ":(" + portList.replace(',', '|') + ")");
-			}
-
-			return Pattern.compile(patternValue);
+			String host = matcher.group(1);
+			String portList = matcher.group(2);
+			this.anyPort = portList.equals(ALL);
+			this.patterns = (this.anyPort ? new String[] {host} :
+					Arrays.stream(StringUtils.commaDelimitedListToStringArray(portList))
+							.map(port -> host + ":" + port).toArray(String[]::new));
 		}
 
 		public String getDeclaredPattern() {
 			return this.declaredPattern;
 		}
 
-		public Pattern getPattern() {
-			return this.pattern;
+		public boolean matches(String origin) {
+			if (simpleMatch(this.patterns, origin)) {
+				return true;
+			}
+			if (this.anyPort) {
+				int index = origin.lastIndexOf(':');
+				return (index != -1 && isPortNumber(origin.substring(index + 1)) &&
+						simpleMatch(this.patterns[0], origin.substring(0, index)));
+			}
+			return false;
+		}
+
+		private static boolean isPortNumber(String port) {
+			return (!port.isEmpty() && port.chars().allMatch(c -> c >= '0' && c <= '9'));
+		}
+
+		private static boolean simpleMatch(String[] patterns, String str) {
+			for (String pattern : patterns) {
+				if (simpleMatch(pattern, str)) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		/**
+		 * Match a String against the given pattern, supporting direct equality as
+		 * well as {@code *} wildcards matching any sequence of characters.
+		 * <p>Equivalent to {@code PatternMatchUtils.simpleMatch(String, String)},
+		 * but without backtracking over the candidate positions of each pattern
+		 * part, so that matching time is linear in the length of the String for
+		 * a given pattern, independent of the {@code spring-core} version in use.
+		 */
+		private static boolean simpleMatch(String pattern, String str) {
+			int firstIndex = pattern.indexOf('*');
+			if (firstIndex == -1) {
+				return pattern.equals(str);
+			}
+
+			if (firstIndex == 0) {
+				if (pattern.length() == 1) {
+					return true;
+				}
+				int nextIndex = pattern.indexOf('*', 1);
+				if (nextIndex == -1) {
+					return str.endsWith(pattern.substring(1));
+				}
+				String part = pattern.substring(1, nextIndex);
+				if (part.isEmpty()) {
+					return simpleMatch(pattern.substring(nextIndex), str);
+				}
+				int partIndex = str.indexOf(part);
+				return (partIndex != -1 &&
+						simpleMatch(pattern.substring(nextIndex), str.substring(partIndex + part.length())));
+			}
+
+			return (str.length() >= firstIndex &&
+					pattern.startsWith(str.substring(0, firstIndex)) &&
+					simpleMatch(pattern.substring(firstIndex), str.substring(firstIndex)));
 		}
 
 		@Override
